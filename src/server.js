@@ -6,6 +6,9 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const Database = require('better-sqlite3');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const multer = require('multer');
 
 const app = express();
 const db = new Database(path.join(__dirname, '..', 'store.db'));
@@ -16,7 +19,22 @@ if (!process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD.length < 12) throw
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: '30kb' }));
-app.use(express.static(path.join(__dirname, '..', 'public')));
+const publicDir = path.join(__dirname, '..', 'public');
+const uploadsDir = path.join(publicDir, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+app.use('/uploads', express.static(uploadsDir));
+app.use(express.static(publicDir));
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 }, fileFilter: (req, file, cb) => {
+ const allowed = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
+ if (!allowed[file.mimetype]) return cb(new Error('Upload a JPG, PNG, WEBP or GIF image.'));
+ file.extension = allowed[file.mimetype]; cb(null, true);
+} });
+const deleteManagedImage = image => {
+ if (!image || !image.startsWith('/uploads/')) return;
+ const filename = path.basename(image);
+ const target = path.join(uploadsDir, filename);
+ if (path.dirname(target) === uploadsDir && fs.existsSync(target)) fs.unlinkSync(target);
+};
 app.use('/api/', rateLimit({ windowMs: 15 * 60 * 1000, limit: 180, standardHeaders: true, legacyHeaders: false }));
 
 // Database schema and first-run admin account.
@@ -86,6 +104,15 @@ app.post('/api/admin/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 8 }), 
 app.get('/api/admin/overview', auth, (req, res) => {
  res.json({ products: db.prepare('SELECT COUNT(*) n FROM products').get().n, orders: db.prepare('SELECT COUNT(*) n FROM orders').get().n, newOrders: db.prepare("SELECT COUNT(*) n FROM orders WHERE status='New'").get().n });
 });
+app.post('/api/admin/upload', auth, (req, res) => {
+ upload.single('image')(req, res, err => {
+  if (err) return res.status(400).json({ error: err.message || 'Image upload failed.' });
+  if (!req.file) return res.status(400).json({ error: 'Choose an image to upload.' });
+  const filename = `${crypto.randomUUID()}${req.file.extension}`;
+  fs.writeFileSync(path.join(uploadsDir, filename), req.file.buffer);
+  res.status(201).json({ image: `/uploads/${filename}` });
+ });
+});
 app.get('/api/admin/products', auth, (req, res) => res.json(db.prepare('SELECT * FROM products ORDER BY created_at DESC').all()));
 app.post('/api/admin/products', auth, (req, res) => {
  const p = req.body; const name=clean(p.name,120), description=clean(p.description,1000), price=Number(p.price);
@@ -96,10 +123,14 @@ app.post('/api/admin/products', auth, (req, res) => {
 app.put('/api/admin/products/:id', auth, (req, res) => {
  const p=req.body, name=clean(p.name,120), description=clean(p.description,1000), price=Number(p.price);
  if (!name || !description || !Number.isFinite(price) || price < 0) return res.status(400).json({error:'Name, description and a valid price are required.'});
- const result=db.prepare('UPDATE products SET name=?,category=?,description=?,price=?,image=?,badge=?,active=? WHERE id=?').run(name,clean(p.category,80)||'Featured',description,price,clean(p.image,1000),clean(p.badge,40),p.active===false?0:1,req.params.id);
- if (!result.changes) return res.status(404).json({error:'Product not found.'}); res.json({ok:true});
+ const previous=db.prepare('SELECT image FROM products WHERE id=?').get(req.params.id);
+ if (!previous) return res.status(404).json({error:'Product not found.'});
+ const nextImage=clean(p.image,1000);
+ const result=db.prepare('UPDATE products SET name=?,category=?,description=?,price=?,image=?,badge=?,active=? WHERE id=?').run(name,clean(p.category,80)||'Featured',description,price,nextImage,clean(p.badge,40),p.active===false?0:1,req.params.id);
+ if (result.changes && previous.image !== nextImage) deleteManagedImage(previous.image);
+ res.json({ok:true});
 });
-app.delete('/api/admin/products/:id', auth, (req,res)=>{ const r=db.prepare('DELETE FROM products WHERE id=?').run(req.params.id); if(!r.changes)return res.status(404).json({error:'Product not found.'}); res.json({ok:true}); });
+app.delete('/api/admin/products/:id', auth, (req,res)=>{ const previous=db.prepare('SELECT image FROM products WHERE id=?').get(req.params.id); if(!previous)return res.status(404).json({error:'Product not found.'}); db.prepare('DELETE FROM products WHERE id=?').run(req.params.id); deleteManagedImage(previous.image); res.json({ok:true}); });
 app.get('/api/admin/orders', auth, (req,res)=>res.json(db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all()));
 app.patch('/api/admin/orders/:id', auth, (req,res)=>{
  const allowed=['New','Contacted','Confirmed','Completed','Cancelled']; const status=clean(req.body.status,20);

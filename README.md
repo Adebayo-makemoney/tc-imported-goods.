@@ -41,4 +41,3 @@ This project is a Node.js/Express application. GitHub stores the source code; de
 - Start command: `npm start`
 - Set `ADMIN_EMAIL`, `ADMIN_PASSWORD` (at least 12 characters), `JWT_SECRET` (random string at least 32 characters), `STORE_NAME`, and `CURRENCY` in the host's environment settings. Never commit `.env` or `store.db`.
 - This starter currently uses a local SQLite database (`store.db`). Free ephemeral hosting can lose that database on redeploy/restart. For a real client launch, move the database to persistent storage or a managed database before collecting live orders.
-# tc-imported-goods.
